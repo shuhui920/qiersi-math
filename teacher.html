@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>老師診斷儀表板｜齊而思五上數學精熟系統</title>
+  <link rel="stylesheet" href="assets/app.css">
+  <style>
+    @media print {
+      .topbar, .no-print, .tabs, .mode-banner { display: none !important; }
+      body { background: #fff; }
+      .container-wide { margin: 0; padding: 0; max-width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span>👩‍🏫 老師學習診斷儀表板</span>
+        <span class="brand-badge">五年齊而思</span>
+      </div>
+      <div class="topbar-actions">
+        <a href="index.html" class="btn btn-ghost">← 切換到學生端畫面</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container-wide">
+    <div id="teacherDemoBanner" class="mode-banner hidden">
+      <span>🧪 <strong>本機體驗模式</strong>：預設教師密碼為 <code>11505</code>，進入後可一鍵注入模擬全班資料預覽「迷思診斷報表」！</span>
+    </div>
+
+    <!-- 教師登入卡片 -->
+    <section id="teacherLoginCard" class="card login-card">
+      <h1 class="login-title">老師專用診斷後台</h1>
+      <p class="login-sub">檢視全班進度、學生答題困難點與各單元 QR Code</p>
+      <div id="teacherLoginErr" class="error-msg hidden"></div>
+      <form id="teacherLoginForm">
+        <div class="form-group">
+          <label class="form-label" for="teacherPassInput">教師密碼</label>
+          <input id="teacherPassInput" class="form-control" type="password" placeholder="請輸入教師密碼（體驗模式：11505）" required>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">進入診斷後台 →</button>
+      </form>
+    </section>
+
+    <!-- 儀表板主畫面 -->
+    <section id="dashboardArea" class="hidden">
+      <!-- 控制列 -->
+      <div class="card no-print" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 20px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label for="unitFilter" style="font-weight:800;">檢視單元：</label>
+          <select id="unitFilter" class="form-control" style="width:auto;padding:8px 12px;font-size:0.95rem;"></select>
+          <button id="refreshBtn" type="button" class="btn btn-outline">🔄 重新整理資料</button>
+        </div>
+        <div id="demoToolsBar" class="hidden" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="seedDemoBtn" type="button" class="btn btn-warning" style="padding:8px 14px;font-size:0.88rem;">✨ 產生模擬全班診斷資料</button>
+          <button id="clearDemoBtn" type="button" class="btn btn-outline" style="padding:8px 12px;font-size:0.85rem;">清空測試資料</button>
+        </div>
+      </div>
+
+      <!-- KPI 總覽 -->
+      <div class="stats-grid no-print">
+        <div class="stat-tile">
+          <div id="kpiStudents" class="stat-num" style="color:#2563eb;">0 / 24</div>
+          <div class="stat-lbl">✅ 已完成學生</div>
+        </div>
+        <div class="stat-tile">
+          <div id="kpiFirstRate" class="stat-num" style="color:#059669;">0%</div>
+          <div class="stat-lbl">🟢 全班一次答對率</div>
+        </div>
+        <div class="stat-tile">
+          <div id="kpiHelpStudents" class="stat-num" style="color:#e11d48;">0 人</div>
+          <div class="stat-lbl">🔴 含「待指導」學生</div>
+        </div>
+        <div class="stat-tile">
+          <div id="kpiTotalRecords" class="stat-num" style="color:#7c3aed;">0 題次</div>
+          <div class="stat-lbl">📝 累計作答題次</div>
+        </div>
+      </div>
+
+      <!-- 分頁切換 -->
+      <div class="tabs no-print">
+        <button type="button" class="tab-btn active" data-tab="class">📊 全班進度與困難點總表</button>
+        <button type="button" class="tab-btn" data-tab="questions">🔍 全班錯題與迷思排行</button>
+        <button type="button" class="tab-btn" data-tab="student">🧑‍🎓 個別學生作答軌跡</button>
+        <button type="button" class="tab-btn" data-tab="qr">📱 單元 QR Code 產生器</button>
+      </div>
+
+      <!-- Tab 1: 全班進度總表 -->
+      <div id="tab-class" class="card">
+        <h3 style="margin:0 0 12px;">全班 24 人完成狀態與主要困難點</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>座號</th>
+                <th>姓名</th>
+                <th>狀態</th>
+                <th>作答分布</th>
+                <th>系統偵測之主要困難點（迷思）</th>
+                <th>詳細</th>
+              </tr>
+            </thead>
+            <tbody id="classTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab 2: 全班錯題與迷思分析 -->
+      <div id="tab-questions" class="hidden">
+        <p style="margin:0 0 12px;color:#475569;font-weight:600;">
+          💡 已依「卡關人數 → 答錯人數」由高到低自動排序，最上方就是全班最需要課堂檢討的觀念！
+        </p>
+        <div id="questionAnalyticsBox"></div>
+      </div>
+
+      <!-- Tab 3: 個別學生學習診斷 -->
+      <div id="tab-student" class="hidden">
+        <div class="card" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px 20px;">
+          <label for="studentSelect" style="font-weight:800;">選擇學生：</label>
+          <select id="studentSelect" class="form-control" style="width:auto;min-width:200px;padding:8px 12px;"></select>
+        </div>
+        <div id="studentDetailBox"></div>
+      </div>
+
+      <!-- Tab 4: QR Code 產生器 -->
+      <div id="tab-qr" class="hidden">
+        <div class="card no-print">
+          <h3 style="margin:0 0 8px;">📱 產生各單元專屬 QR Code</h3>
+          <p style="margin:0 0 12px;color:#475569;font-size:0.92rem;">
+            部署到 GitHub Pages 後，將你的網站網址貼在下方（結尾為 <code>index.html</code>），即可一鍵產生 14 個單元的專屬 QR Code 並列印！
+          </p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <input id="qrBaseUrl" class="form-control" style="flex:1;min-width:260px;" type="url">
+            <button id="genQrBtn" type="button" class="btn btn-primary">重新產生 QR Code</button>
+            <button id="printQrBtn" type="button" class="btn btn-outline">🖨️ 列印 QR Code 貼紙</button>
+          </div>
+        </div>
+        <div id="qrGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="data/units_index.js"></script>
+  <script src="data/unit01.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/teacher.js"></script>
+</body>
+</html>

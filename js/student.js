@@ -1,0 +1,670 @@
+// =========================================================================
+// 學生端精熟闖關核心邏輯（原題 → 解析倒數 → 最多 2 題類似題 → 自動診斷記錄）
+// =========================================================================
+(function () {
+  var CIRCLED = ["①", "②", "③", "④"];
+
+  var state = {
+    student: null,          // { seat, name }
+    completedUnits: {},
+    unitData: null,
+    qIndex: 0,              // 0..9
+    stage: "original",      // "original" | "sim1" | "sim2"
+    selectedIdx: null,
+    submitted: false,
+    questionStartTs: 0,
+    currentRecord: null,    // 正在進行這一題的作答軌跡
+    unitResults: [],        // 本回 10 題結果陣列
+    countdownTimer: null
+  };
+
+  // DOM 參考
+  var $ = function (id) { return document.getElementById(id); };
+
+  function init() {
+    // 顯示模式提示
+    if (!window.API.isCloudMode()) {
+      $("demoBanner").classList.remove("hidden");
+    }
+
+    // 填入座號下拉選單
+    var seatSel = $("seatSelect");
+    var isCloud = window.API.isCloudMode();
+    if (!isCloud && window.APP_CONFIG.demoStudents) {
+      window.APP_CONFIG.demoStudents.forEach(function (s) {
+        var opt = document.createElement("option");
+        opt.value = s.seat;
+        opt.textContent = s.seat === 0
+          ? "0 號｜老師測試帳號（體驗生日：0000）"
+          : (s.seat + " 號｜" + s.name + "（體驗生日：" + s.birthday + "）");
+        seatSel.appendChild(opt);
+      });
+    } else {
+      // 正式雲端模式：只顯示座號 1~24，保護學生個資不寫死於公開網頁
+      for (var i = 1; i <= 24; i++) {
+        var opt2 = document.createElement("option");
+        opt2.value = i;
+        opt2.textContent = i + " 號";
+        seatSel.appendChild(opt2);
+      }
+    }
+
+    // 檢查 URL 參數 ?unit=01
+    var params = new URLSearchParams(window.location.search);
+    var targetUnit = params.get("unit");
+    if (targetUnit) {
+      var uInfo = (window.UNITS_INDEX || []).find(function (u) { return u.id === targetUnit; });
+      if (uInfo) {
+        $("loginTargetUnit").textContent = "準備進入：" + uInfo.title;
+        $("loginTargetUnit").classList.remove("hidden");
+      }
+    }
+
+    // 綁定登入表單
+    $("loginForm").addEventListener("submit", handleLogin);
+    $("logoutBtn").addEventListener("click", handleLogout);
+    $("backToUnitsBtn").addEventListener("click", showUnitSelect);
+    $("submitAnswerBtn").addEventListener("click", handleSubmitAnswer);
+    $("openScratchBtn").addEventListener("click", openScratchpad);
+    $("closeScratchBtn").addEventListener("click", closeScratchpad);
+
+    initScratchpad();
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    var seat = $("seatSelect").value;
+    var bday = $("birthdayInput").value.trim();
+    var errBox = $("loginError");
+    errBox.classList.add("hidden");
+
+    if (seat === "") {
+      errBox.textContent = "請先選擇你的座號喔！";
+      errBox.classList.remove("hidden");
+      return;
+    }
+    if (!/^\d{4}$/.test(bday)) {
+      errBox.textContent = "生日請輸入 4 位數字（月日），例如 5 月 8 日請輸入 0508。";
+      errBox.classList.remove("hidden");
+      return;
+    }
+
+    var btn = $("loginBtn");
+    btn.disabled = true;
+    btn.textContent = "驗證中...";
+
+    try {
+      var res = await window.API.studentLogin(seat, bday);
+      if (!res.ok) {
+        errBox.textContent = res.message || "登入失敗，請檢查座號與生日。";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      state.student = res.student;
+      state.completedUnits = res.completedUnits || {};
+      $("userPill").textContent = state.student.seat + "號 " + state.student.name;
+      $("userPill").classList.remove("hidden");
+      $("logoutBtn").classList.remove("hidden");
+
+      // 若掃 QR Code 帶有 ?unit=XX 直接進入該單元
+      var params = new URLSearchParams(window.location.search);
+      var targetUnit = params.get("unit");
+      if (targetUnit && window.UNIT_DATA_REGISTRY[targetUnit]) {
+        startUnit(targetUnit);
+      } else {
+        showUnitSelect();
+      }
+    } catch (err) {
+      errBox.textContent = "連線發生問題：" + err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "開始闖關練習 →";
+    }
+  }
+
+  function handleLogout() {
+    clearCountdown();
+    state.student = null;
+    state.unitData = null;
+    $("userPill").classList.add("hidden");
+    $("logoutBtn").classList.add("hidden");
+    $("backToUnitsBtn").classList.add("hidden");
+    $("birthdayInput").value = "";
+    showScreen("loginScreen");
+  }
+
+  function showScreen(id) {
+    ["loginScreen", "unitScreen", "practiceScreen", "summaryScreen"].forEach(function (s) {
+      $(s).classList.toggle("hidden", s !== id);
+    });
+  }
+
+  function showUnitSelect() {
+    clearCountdown();
+    $("backToUnitsBtn").classList.add("hidden");
+    var grid = $("unitGrid");
+    grid.innerHTML = "";
+
+    (window.UNITS_INDEX || []).forEach(function (u) {
+      var card = document.createElement("div");
+      card.className = "unit-card" + (u.ready ? "" : " unit-locked");
+
+      var prog = state.completedUnits[u.id];
+      var statusBadge = "";
+      if (!u.ready) {
+        statusBadge = '<span class="pill" style="background:#e2e8f0;color:#64748b;">建置中</span>';
+      } else if (prog && prog.answered >= u.questionCount) {
+        statusBadge = '<span class="pill pill-green">✅ 已完成（一次對 ' + prog.firstPass + ' 題）</span>';
+      } else if (window.API.loadInProgress(state.student.seat, u.id)) {
+        statusBadge = '<span class="pill pill-amber">⏳ 繼續未完成進度</span>';
+      } else {
+        statusBadge = '<span class="pill pill-blue">🚀 開始挑戰（' + u.questionCount + ' 題）</span>';
+      }
+
+      card.innerHTML =
+        '<div>' +
+        '<div class="unit-num">第 ' + u.id + ' 回</div>' +
+        '<div class="unit-name" style="margin-top:8px;">' + u.title + '</div>' +
+        '</div>' +
+        '<div>' + statusBadge + '</div>';
+
+      if (u.ready) {
+        card.addEventListener("click", function () { startUnit(u.id); });
+      }
+      grid.appendChild(card);
+    });
+
+    showScreen("unitScreen");
+  }
+
+  function startUnit(unitId) {
+    var data = window.UNIT_DATA_REGISTRY[unitId];
+    if (!data) return;
+
+    state.unitData = data;
+    $("backToUnitsBtn").classList.remove("hidden");
+
+    // 檢查是否有中斷的進度可續作
+    var saved = window.API.loadInProgress(state.student.seat, unitId);
+    if (saved && saved.qIndex < data.questions.length) {
+      state.qIndex = saved.qIndex;
+      state.unitResults = saved.unitResults || [];
+    } else {
+      state.qIndex = 0;
+      state.unitResults = [];
+    }
+
+    showScreen("practiceScreen");
+    loadQuestion(state.qIndex);
+  }
+
+  function loadQuestion(idx) {
+    clearCountdown();
+    clearScratchCanvas();
+
+    var q = state.unitData.questions[idx];
+    state.qIndex = idx;
+    state.stage = "original";
+    state.selectedIdx = null;
+    state.submitted = false;
+    state.questionStartTs = Date.now();
+    state.currentRecord = {
+      unitId: state.unitData.unitId,
+      seat: state.student.seat,
+      name: state.student.name,
+      questionNum: q.num,
+      concept: q.concept,
+      status: "",
+      remedialUsed: 0,
+      origChoice: "",
+      origChoiceText: "",
+      origCorrect: false,
+      origMisconception: "",
+      sim1Choice: "",
+      sim1Correct: "",
+      sim1Misconception: "",
+      sim2Choice: "",
+      sim2Correct: "",
+      sim2Misconception: ""
+    };
+
+    renderDots();
+    renderCurrentStage();
+  }
+
+  function renderDots() {
+    var row = $("progressDots");
+    row.innerHTML = "";
+    state.unitData.questions.forEach(function (q, idx) {
+      var dot = document.createElement("div");
+      dot.className = "q-dot";
+      dot.textContent = q.num;
+      var done = state.unitResults.find(function (r) { return r.questionNum === q.num; });
+      if (done) {
+        dot.classList.add(done.status);
+      } else if (idx === state.qIndex) {
+        dot.classList.add("current");
+      }
+      row.appendChild(dot);
+    });
+  }
+
+  function getActiveSubQuestion() {
+    var q = state.unitData.questions[state.qIndex];
+    if (state.stage === "original") return q.original;
+    if (state.stage === "sim1") return q.similar[0];
+    return q.similar[1];
+  }
+
+  function renderCurrentStage() {
+    clearCountdown();
+    var q = state.unitData.questions[state.qIndex];
+    var sub = getActiveSubQuestion();
+    state.selectedIdx = null;
+    state.submitted = false;
+
+    $("unitHeaderTitle").textContent = state.unitData.roundLabel + "・" + state.unitData.unitTitle;
+    $("qNumberBadge").textContent = "第 " + q.num + " / " + state.unitData.questions.length + " 題";
+
+    var stageBadge = $("stageBadge");
+    if (state.stage === "original") {
+      stageBadge.textContent = "原題挑戰";
+      stageBadge.className = "pill pill-blue";
+    } else if (state.stage === "sim1") {
+      stageBadge.textContent = "🔁 類似題練習（第 1 / 2 題）";
+      stageBadge.className = "pill pill-amber";
+    } else {
+      stageBadge.textContent = "🔁 類似題練習（第 2 / 2 題）";
+      stageBadge.className = "pill pill-red";
+    }
+
+    $("conceptBadge").textContent = "考點：" + q.concept;
+    $("qStem").textContent = sub.stem;
+
+    // 圖片或 SVG
+    var mediaBox = $("qMedia");
+    if (sub.image) {
+      mediaBox.innerHTML = '<img src="' + sub.image + '" alt="題目附圖">';
+      mediaBox.classList.remove("hidden");
+    } else if (sub.svg) {
+      mediaBox.innerHTML = sub.svg;
+      mediaBox.classList.remove("hidden");
+    } else {
+      mediaBox.innerHTML = "";
+      mediaBox.classList.add("hidden");
+    }
+
+    // 選項按鈕
+    var optList = $("optionsList");
+    optList.innerHTML = "";
+    sub.options.forEach(function (opt, idx) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "option-btn";
+      btn.innerHTML = '<span class="opt-num">' + CIRCLED[idx] + '</span><span>' + opt.text + '</span>';
+      btn.addEventListener("click", function () {
+        if (state.submitted) return;
+        state.selectedIdx = idx;
+        Array.from(optList.children).forEach(function (b, bi) {
+          b.classList.toggle("selected", bi === idx);
+        });
+        $("submitAnswerBtn").disabled = false;
+      });
+      optList.appendChild(btn);
+    });
+
+    $("submitAnswerBtn").disabled = true;
+    $("submitAnswerBtn").classList.remove("hidden");
+    $("feedbackArea").classList.add("hidden");
+    $("feedbackArea").innerHTML = "";
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function handleSubmitAnswer() {
+    if (state.submitted || state.selectedIdx === null) return;
+    state.submitted = true;
+    $("submitAnswerBtn").classList.add("hidden");
+
+    var q = state.unitData.questions[state.qIndex];
+    var sub = getActiveSubQuestion();
+    var chosenIdx = state.selectedIdx;
+    var chosenOpt = sub.options[chosenIdx];
+    var isCorrect = chosenIdx === sub.answer;
+
+    // 標示選項對錯顏色
+    var buttons = Array.from($("optionsList").children);
+    buttons.forEach(function (btn, idx) {
+      btn.disabled = true;
+      if (idx === chosenIdx) {
+        btn.classList.add(isCorrect ? "correct" : "wrong");
+      }
+      if (!isCorrect && idx === sub.answer) {
+        btn.classList.add("correct");
+      }
+    });
+
+    // 記錄本階段選擇與困難點標籤
+    var rec = state.currentRecord;
+    if (state.stage === "original") {
+      rec.origChoice = chosenIdx + 1;
+      rec.origChoiceText = chosenOpt.text;
+      rec.origCorrect = isCorrect;
+      rec.origMisconception = isCorrect ? "" : (chosenOpt.tag || "概念待釐清");
+    } else if (state.stage === "sim1") {
+      rec.remedialUsed = 1;
+      rec.sim1Choice = chosenIdx + 1;
+      rec.sim1Correct = isCorrect;
+      rec.sim1Misconception = isCorrect ? "" : (chosenOpt.tag || "概念待釐清");
+    } else if (state.stage === "sim2") {
+      rec.remedialUsed = 2;
+      rec.sim2Choice = chosenIdx + 1;
+      rec.sim2Correct = isCorrect;
+      rec.sim2Misconception = isCorrect ? "" : (chosenOpt.tag || "概念待釐清");
+    }
+
+    var fb = $("feedbackArea");
+    fb.classList.remove("hidden");
+
+    if (isCorrect) {
+      // 過關！
+      var finalStatus = state.stage === "original" ? "first_pass" : "remedial_pass";
+      finishCurrentQuestion(finalStatus);
+
+      var headline = state.stage === "original"
+        ? "🎉 太棒了！一次就答對！"
+        : "🌟 觀念打通！類似題挑戰成功！";
+
+      var optVisualHtml = sub.explanationSvg
+        ? '<details class="correct-visual-toggle"><summary>👀 點這裡看看本題圖解小秘訣</summary><div class="exp-visual-wrap">' + sub.explanationSvg + '</div></details>'
+        : '';
+
+      fb.className = "feedback-box feedback-correct";
+      fb.innerHTML =
+        '<div class="feedback-title" style="color:#065f46;">' + headline + '</div>' +
+        '<div class="diag-block" style="border-left-color:#059669;">' +
+        '<span class="diag-label" style="color:#047857;">✅ 概念確認</span>' +
+        chosenOpt.feedback +
+        '</div>' +
+        optVisualHtml +
+        '<button type="button" class="btn btn-success btn-block" id="nextStepBtn" style="margin-top:12px;">' +
+        (state.qIndex + 1 < state.unitData.questions.length ? "前往下一題 →" : "完成本回！查看學習成果 🏆") +
+        '</button>';
+
+      $("nextStepBtn").addEventListener("click", goNextQuestion);
+    } else {
+      // 答錯！判斷還要不要出類似題（最多 2 題）
+      var maxRem = (window.APP_CONFIG && window.APP_CONFIG.maxRemedialAttempts) || 2;
+      var readSecs = (window.APP_CONFIG && window.APP_CONFIG.explanationReadSeconds) || 5;
+      var visualBlockHtml =
+        '<div class="diag-block">' +
+        '<span class="diag-label" style="color:#1d4ed8;">📊 圖解破題（正確答案：' + CIRCLED[sub.answer] + ' ' + sub.options[sub.answer].text + '）</span>' +
+        (sub.explanationSvg ? '<div class="exp-visual-wrap">' + sub.explanationSvg + '</div>' : '') +
+        '<div class="exp-takeaway">' + sub.explanation + '</div>' +
+        '</div>';
+
+      if (state.stage === "original" || (state.stage === "sim1" && maxRem >= 2)) {
+        var nextStage = state.stage === "original" ? "sim1" : "sim2";
+        var nextLabel = nextStage === "sim1" ? "我看懂圖解了，挑戰類似題 1/2 →" : "再試一次！挑戰類似題 2/2 →";
+
+        fb.className = "feedback-box feedback-wrong";
+        fb.innerHTML =
+          '<div class="feedback-title" style="color:#9a3412;">💡 差一點點！看圖秒懂觀念，再挑戰類似題</div>' +
+          '<div class="diag-block diag-warn">' +
+          '<span class="diag-label" style="color:#be123c;">🔍 為什麼 ' + CIRCLED[chosenIdx] + ' 不對？</span>' +
+          chosenOpt.feedback +
+          '</div>' +
+          visualBlockHtml +
+          '<div class="diag-block diag-tip">' +
+          '<span class="diag-label" style="color:#6d28d9;">💭 想想看</span>' +
+          q.guidingQuestion +
+          '</div>' +
+          '<button type="button" class="btn btn-warning btn-block" id="nextStepBtn" disabled style="margin-top:14px;">' +
+          '請先看懂圖解（' + readSecs + ' 秒）' +
+          '</button>';
+
+        startReadCountdown($("nextStepBtn"), readSecs, nextLabel, function () {
+          state.stage = nextStage;
+          renderCurrentStage();
+        });
+      } else {
+        // 兩題類似題都錯 → 記錄為「待老師指導」並允許跳下一題，避免卡死挫折
+        finishCurrentQuestion("needs_help");
+
+        var nextText = state.qIndex + 1 < state.unitData.questions.length
+          ? "記下來了，先前往下一題 →"
+          : "完成本回！查看學習成果 🏆";
+
+        fb.className = "feedback-box feedback-help";
+        fb.innerHTML =
+          '<div class="feedback-title" style="color:#9f1239;">💛 沒關係！這題老師已經幫你記下來了</div>' +
+          '<p style="margin:0 0 10px;font-size:0.95rem;color:#881337;">這個觀念（<strong>' + q.concept + '</strong>）稍微難一點，先看看下面的圖解，老師之後會專門幫你弄懂喔！</p>' +
+          '<div class="diag-block diag-warn">' +
+          '<span class="diag-label" style="color:#be123c;">🔍 你剛剛選了 ' + CIRCLED[chosenIdx] + '</span>' +
+          chosenOpt.feedback +
+          '</div>' +
+          visualBlockHtml +
+          '<button type="button" class="btn btn-primary btn-block" id="nextStepBtn" disabled style="margin-top:14px;">' +
+          '請先看一下圖解（' + readSecs + ' 秒）' +
+          '</button>';
+
+        startReadCountdown($("nextStepBtn"), readSecs, nextText, goNextQuestion);
+      }
+    }
+
+    fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function startReadCountdown(btn, seconds, readyText, onClick) {
+    var left = seconds;
+    btn.disabled = true;
+    btn.textContent = "請先仔細看解析（" + left + " 秒）";
+
+    state.countdownTimer = setInterval(function () {
+      left--;
+      if (left <= 0) {
+        clearCountdown();
+        btn.disabled = false;
+        btn.textContent = readyText;
+        btn.addEventListener("click", onClick, { once: true });
+      } else {
+        btn.textContent = "請先仔細看解析（" + left + " 秒）";
+      }
+    }, 1000);
+  }
+
+  function clearCountdown() {
+    if (state.countdownTimer) {
+      clearInterval(state.countdownTimer);
+      state.countdownTimer = null;
+    }
+  }
+
+  function finishCurrentQuestion(status) {
+    var rec = state.currentRecord;
+    rec.status = status;
+    rec.timestamp = new Date().toISOString();
+    rec.durationSec = Math.max(1, Math.round((Date.now() - state.questionStartTs) / 1000));
+
+    // 更新本回進度陣列（若同題重做則覆蓋）
+    var existIdx = state.unitResults.findIndex(function (r) { return r.questionNum === rec.questionNum; });
+    if (existIdx >= 0) state.unitResults[existIdx] = rec;
+    else state.unitResults.push(rec);
+
+    renderDots();
+
+    // 暫存中斷續作
+    window.API.saveInProgress(state.student.seat, state.unitData.unitId, {
+      qIndex: state.qIndex + 1,
+      unitResults: state.unitResults
+    });
+
+    // 非同步回傳單題作答紀錄（含選項迷思標籤！）
+    window.API.saveQuestionRecord(rec);
+  }
+
+  function goNextQuestion() {
+    if (state.qIndex + 1 < state.unitData.questions.length) {
+      loadQuestion(state.qIndex + 1);
+    } else {
+      showSummary();
+    }
+  }
+
+  function showSummary() {
+    clearCountdown();
+    window.API.clearInProgress(state.student.seat, state.unitData.unitId);
+
+    var firstPass = state.unitResults.filter(function (r) { return r.status === "first_pass"; }).length;
+    var remedialPass = state.unitResults.filter(function (r) { return r.status === "remedial_pass"; }).length;
+    var needsHelp = state.unitResults.filter(function (r) { return r.status === "needs_help"; }).length;
+    var totalSec = state.unitResults.reduce(function (acc, r) { return acc + (r.durationSec || 0); }, 0);
+
+    // 蒐集本回困難點摘要
+    var tags = [];
+    state.unitResults.forEach(function (r) {
+      if (r.origMisconception) tags.push(r.origMisconception);
+      if (r.sim1Misconception) tags.push(r.sim1Misconception);
+      if (r.sim2Misconception) tags.push(r.sim2Misconception);
+    });
+    var uniqueTags = Array.from(new Set(tags));
+
+    // 更新單元完成狀態與雲端總結
+    state.completedUnits[state.unitData.unitId] = {
+      answered: state.unitResults.length,
+      firstPass: firstPass,
+      remedialPass: remedialPass,
+      needsHelp: needsHelp
+    };
+
+    window.API.saveUnitSummary({
+      timestamp: new Date().toISOString(),
+      unitId: state.unitData.unitId,
+      unitTitle: state.unitData.unitTitle,
+      seat: state.student.seat,
+      name: state.student.name,
+      firstPass: firstPass,
+      remedialPass: remedialPass,
+      needsHelp: needsHelp,
+      totalSec: totalSec,
+      topDifficulties: uniqueTags.slice(0, 3).join("；")
+    });
+
+    $("summaryUnitName").textContent = state.unitData.roundLabel + "・" + state.unitData.unitTitle;
+    $("sumFirst").textContent = firstPass;
+    $("sumRemedial").textContent = remedialPass;
+    $("sumHelp").textContent = needsHelp;
+    $("sumTime").textContent = Math.floor(totalSec / 60) + "分" + (totalSec % 60) + "秒";
+
+    var listEl = $("summaryDetailList");
+    listEl.innerHTML = "";
+    state.unitResults.forEach(function (r) {
+      var badge = r.status === "first_pass"
+        ? '<span class="pill pill-green">🟢 一次答對</span>'
+        : (r.status === "remedial_pass"
+          ? '<span class="pill pill-amber">🟡 看懂解析・類似題過關</span>'
+          : '<span class="pill pill-red">🔴 待老師個別指導</span>');
+      var row = document.createElement("div");
+      row.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid #e2e8f0;gap:10px;flex-wrap:wrap;";
+      row.innerHTML =
+        '<div><strong>第 ' + r.questionNum + ' 題</strong>｜' + r.concept + '</div>' +
+        '<div>' + badge + '</div>';
+      listEl.appendChild(row);
+    });
+
+    $("retryUnitBtn").onclick = function () { startUnit(state.unitData.unitId); };
+    $("summaryBackBtn").onclick = showUnitSelect;
+
+    showScreen("summaryScreen");
+  }
+
+  // =========================================================================
+  // 內建手寫計算草稿紙（支援觸控筆 / 手指 / 滑鼠）
+  // =========================================================================
+  var canvas, ctx, drawing = false, penColor = "#0f172a", penWidth = 3;
+
+  function initScratchpad() {
+    canvas = $("scratchCanvas");
+    ctx = canvas.getContext("2d");
+
+    function resizeCanvas() {
+      var rect = canvas.getBoundingClientRect();
+      if (rect.width === 0) return;
+      var img = canvas.width > 0 ? canvas.toDataURL() : null;
+      canvas.width = rect.width;
+      canvas.height = rect.height;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      if (img) {
+        var image = new Image();
+        image.onload = function () { ctx.drawImage(image, 0, 0); };
+        image.src = img;
+      }
+    }
+
+    function getPos(e) {
+      var rect = canvas.getBoundingClientRect();
+      var touch = e.touches && e.touches[0];
+      return {
+        x: (touch ? touch.clientX : e.clientX) - rect.left,
+        y: (touch ? touch.clientY : e.clientY) - rect.top
+      };
+    }
+
+    function startDraw(e) {
+      e.preventDefault();
+      drawing = true;
+      var p = getPos(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    }
+
+    function moveDraw(e) {
+      if (!drawing) return;
+      e.preventDefault();
+      var p = getPos(e);
+      ctx.strokeStyle = penColor;
+      ctx.lineWidth = penWidth;
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+
+    function endDraw() { drawing = false; }
+
+    canvas.addEventListener("mousedown", startDraw);
+    canvas.addEventListener("mousemove", moveDraw);
+    window.addEventListener("mouseup", endDraw);
+    canvas.addEventListener("touchstart", startDraw, { passive: false });
+    canvas.addEventListener("touchmove", moveDraw, { passive: false });
+    canvas.addEventListener("touchend", endDraw);
+
+    document.querySelectorAll(".color-dot").forEach(function (dot) {
+      dot.addEventListener("click", function () {
+        document.querySelectorAll(".color-dot").forEach(function (d) { d.classList.remove("active"); });
+        dot.classList.add("active");
+        penColor = dot.dataset.color;
+        penWidth = Number(dot.dataset.width || 3);
+      });
+    });
+
+    $("clearScratchBtn").addEventListener("click", clearScratchCanvas);
+    window.addEventListener("resize", resizeCanvas);
+    window._resizeScratch = resizeCanvas;
+  }
+
+  function openScratchpad() {
+    $("scratchModal").classList.remove("hidden");
+    if (window._resizeScratch) setTimeout(window._resizeScratch, 30);
+  }
+
+  function closeScratchpad() {
+    $("scratchModal").classList.add("hidden");
+  }
+
+  function clearScratchCanvas() {
+    if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

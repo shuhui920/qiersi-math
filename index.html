@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>五年齊而思・數學學力檢測精熟闖關</title>
+  <link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+  <!-- 頂部導覽列 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span>📐 齊而思數學精熟闖關</span>
+        <span class="brand-badge">五上學力檢測</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="userPill" class="user-pill hidden"></span>
+        <button id="backToUnitsBtn" class="btn btn-ghost hidden" type="button">回單元地圖</button>
+        <button id="logoutBtn" class="btn btn-ghost hidden" type="button">登出</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 本機體驗模式提示條（接上 Google Apps Script 後自動隱藏） -->
+    <div id="demoBanner" class="mode-banner hidden">
+      <span>🧪 <strong>本機體驗模式</strong>：目前尚未連線 Google 試算表，作答紀錄會暫存在這台裝置供試玩！</span>
+      <a href="teacher.html" style="color:#92400e;font-weight:800;text-decoration:underline;">開啟老師診斷儀表板 →</a>
+    </div>
+
+    <!-- ==================== 畫面 1：學生登入 ==================== -->
+    <section id="loginScreen" class="card login-card">
+      <h1 class="login-title">歡迎來到數學闖關！</h1>
+      <p class="login-sub">115 學年度 五年齊而思・每題看懂觀念再過關 💪</p>
+
+      <div id="loginTargetUnit" class="pill pill-blue hidden" style="display:block;text-align:center;margin-bottom:16px;padding:8px 12px;font-size:0.92rem;"></div>
+      <div id="loginError" class="error-msg hidden"></div>
+
+      <form id="loginForm">
+        <div class="form-group">
+          <label class="form-label" for="seatSelect">你的座號</label>
+          <select id="seatSelect" class="form-control" required>
+            <option value="">-- 請選擇座號 --</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="birthdayInput">生日密碼（月日 4 碼）</label>
+          <input id="birthdayInput" class="form-control" type="password" inputmode="numeric" maxlength="4" placeholder="例如 5 月 8 日請輸入 0508" autocomplete="off" required>
+          <div class="form-hint">輸入自己的 4 碼生日（月＋日），保護學習紀錄不被別人點錯喔！</div>
+        </div>
+
+        <button id="loginBtn" type="submit" class="btn btn-primary btn-block" style="margin-top:8px;">
+          開始闖關練習 →
+        </button>
+      </form>
+
+      <div style="text-align:center;margin-top:18px;padding-top:14px;border-top:1px solid #e2e8f0;">
+        <a href="teacher.html" style="font-size:0.86rem;color:#64748b;text-decoration:none;">👩‍🏫 老師診斷後台與 QR Code 產生器</a>
+      </div>
+    </section>
+
+    <!-- ==================== 畫面 2：單元地圖 ==================== -->
+    <section id="unitScreen" class="hidden">
+      <div class="card">
+        <h2 style="margin:0 0 6px;font-size:1.3rem;">📚 請選擇要練習的單元</h2>
+        <p style="margin:0 0 18px;color:#475569;font-size:0.95rem;">
+          每回 10 題：答對直接進下一題；答錯會先看「名師概念破題」，再挑戰類似題把觀念真正學會！
+        </p>
+        <div id="unitGrid" class="unit-grid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 畫面 3：闖關答題區 ==================== -->
+    <section id="practiceScreen" class="hidden">
+      <div class="progress-strip">
+        <div id="unitHeaderTitle" style="font-weight:800;color:#1e3a8a;font-size:1rem;"></div>
+        <button id="openScratchBtn" type="button" class="btn btn-outline" style="padding:7px 14px;">
+          📝 打開草稿紙
+        </button>
+      </div>
+
+      <div class="dots-row" id="progressDots" style="margin-bottom:14px;"></div>
+
+      <div class="card">
+        <div class="q-meta">
+          <div class="pill-group">
+            <span id="qNumberBadge" class="pill pill-blue"></span>
+            <span id="stageBadge" class="pill pill-blue"></span>
+          </div>
+          <span id="conceptBadge" class="pill pill-purple"></span>
+        </div>
+
+        <p id="qStem" class="q-stem"></p>
+        <div id="qMedia" class="q-media hidden"></div>
+        <div id="optionsList" class="options-list"></div>
+
+        <button id="submitAnswerBtn" type="button" class="btn btn-primary btn-block" disabled>
+          確定送出答案
+        </button>
+
+        <div id="feedbackArea" class="hidden"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 畫面 4：本回完成總結 ==================== -->
+    <section id="summaryScreen" class="card hidden">
+      <div style="text-align:center;">
+        <div style="font-size:3rem;line-height:1;">🏆</div>
+        <h2 style="margin:10px 0 4px;font-size:1.5rem;color:#1e3a8a;">闖關完成！太棒了！</h2>
+        <p id="summaryUnitName" style="margin:0;color:#475569;font-weight:600;"></p>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-tile">
+          <div id="sumFirst" class="stat-num" style="color:#059669;">0</div>
+          <div class="stat-lbl">🟢 一次答對</div>
+        </div>
+        <div class="stat-tile">
+          <div id="sumRemedial" class="stat-num" style="color:#d97706;">0</div>
+          <div class="stat-lbl">🟡 類似題補救過關</div>
+        </div>
+        <div class="stat-tile">
+          <div id="sumHelp" class="stat-num" style="color:#e11d48;">0</div>
+          <div class="stat-lbl">🔴 待老師指導</div>
+        </div>
+        <div class="stat-tile">
+          <div id="sumTime" class="stat-num" style="color:#2563eb;font-size:1.35rem;padding-top:6px;">0分0秒</div>
+          <div class="stat-lbl">⏱️ 練習耗時</div>
+        </div>
+      </div>
+
+      <h3 style="margin:18px 0 10px;font-size:1.05rem;">本回 10 題學習診斷清單</h3>
+      <div id="summaryDetailList" style="border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;margin-bottom:20px;"></div>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button id="summaryBackBtn" type="button" class="btn btn-primary" style="flex:1;">回到單元地圖</button>
+        <button id="retryUnitBtn" type="button" class="btn btn-outline" style="flex:1;">再練習一次</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 內建手寫草稿紙 ==================== -->
+  <div id="scratchModal" class="scratchpad-modal hidden">
+    <div class="scratchpad-box">
+      <div class="scratchpad-bar">
+        <div style="font-weight:800;">📝 數學計算草稿紙（可用手指或觸控筆書寫）</div>
+        <div class="pen-tools">
+          <button type="button" class="color-dot active" data-color="#0f172a" data-width="3" style="background:#0f172a;" title="黑筆"></button>
+          <button type="button" class="color-dot" data-color="#2563eb" data-width="3" style="background:#2563eb;" title="藍筆"></button>
+          <button type="button" class="color-dot" data-color="#dc2626" data-width="3" style="background:#dc2626;" title="紅筆"></button>
+          <button type="button" class="color-dot" data-color="#fffdf7" data-width="22" style="background:#fff;border-style:dashed;" title="橡皮擦"></button>
+          <button type="button" id="clearScratchBtn" class="btn btn-ghost" style="padding:5px 10px;font-size:0.82rem;">清空</button>
+          <button type="button" id="closeScratchBtn" class="btn btn-primary" style="padding:5px 12px;font-size:0.85rem;">關閉</button>
+        </div>
+      </div>
+      <canvas id="scratchCanvas"></canvas>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="data/units_index.js"></script>
+  <script src="data/unit01.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/student.js"></script>
+</body>
+</html>
