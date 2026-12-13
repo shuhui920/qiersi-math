@@ -135,8 +135,9 @@
 
       var params = new URLSearchParams(window.location.search);
       var targetUnit = params.get("unit");
-      if (targetUnit && window.UNIT_DATA_REGISTRY[targetUnit]) {
-        startUnit(targetUnit, false);
+      var uInfo = targetUnit && (window.UNITS_INDEX || []).find(function (u) { return u.id === targetUnit && u.ready; });
+      if (uInfo) {
+        await startUnit(targetUnit, false);
       } else {
         showUnitSelect();
       }
@@ -209,8 +210,17 @@
     return state.unitData.questions[realIdx];
   }
 
-  function startUnit(unitId, forceNewAttempt) {
+  async function startUnit(unitId, forceNewAttempt) {
     var data = window.UNIT_DATA_REGISTRY[unitId];
+    if (!data && window.loadUnitData) {
+      try {
+        data = await window.loadUnitData(unitId);
+      } catch (err) {
+        alert("載入第 " + unitId + " 回題庫失敗：" + err.message);
+        showUnitSelect();
+        return;
+      }
+    }
     if (!data) return;
 
     state.unitData = data;

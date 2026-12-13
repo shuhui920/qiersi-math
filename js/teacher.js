@@ -41,8 +41,11 @@
       unitSel.appendChild(opt);
     });
     unitSel.value = state.selectedUnit;
-    unitSel.addEventListener("change", function () {
+    unitSel.addEventListener("change", async function () {
       state.selectedUnit = unitSel.value;
+      if (window.loadUnitData && !window.UNIT_DATA_REGISTRY[state.selectedUnit]) {
+        try { await window.loadUnitData(state.selectedUnit); } catch (e) {}
+      }
       renderAll();
     });
 
